@@ -42,7 +42,7 @@ fn desktop_dispatch() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, st
             }
             // Literal command only. User-supplied data travels via inherited environment,
             // never interpolated into cmd.exe or into 7-Zip's password arguments.
-            // Neutralino sets cwd to the trusted application installation root.
+            // The desktop host sets the working directory to the application root.
             let cmd = std.sys.Command.win_shell(program, r#"start "" /wait ".\engine\bin\pandora.exe" ui-child"#)
             let _ = std.sys.Process.run_status(cmd) ?? {
                 mark_unknown(id)?
@@ -65,7 +65,7 @@ fn desktop_dispatch() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, st
     ok
 }
 
-// Neutralino uses stdin for the four-line request, leaving the native system
+// The desktop host sends the four-line request through stdin, leaving the native system
 // environment intact. Only this trusted executable is launched by the webview.
 fn desktop_rpc() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
     let raw = std.sys.Stdio.read_all_bytes(32768)?

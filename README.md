@@ -1,8 +1,8 @@
 # Pandora's Box
 
-Aplicación local de privacidad para Windows 11 x64. Permite crear copias cifradas de documentos y carpetas, verificarlas, consultar su contenido, restaurarlas y cambiar la visibilidad de archivos.
+Aplicación de escritorio para Windows 11 x64, desarrollada con Blood y orientada a la privacidad de archivos. La compatibilidad con Windows 10 está pendiente de validación. Permite crear copias cifradas de documentos y carpetas, verificarlas, consultar su contenido, restaurarlas y cambiar la visibilidad de archivos.
 
-**Estado: beta experimental (primera versión pública propuesta).** No utilizar como protección única de información crítica ni como sustituto de un respaldo. No existe una auditoría de seguridad independiente.
+**Estado: beta experimental (v0.2.0-beta.1).** No utilizar como protección única de información crítica ni como sustituto de un respaldo. No existe una auditoría de seguridad independiente.
 
 ## Funciones
 
@@ -30,7 +30,7 @@ Revisa primero Setup.ps1. Se requiere acceso a Internet para instalar herramient
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Setup.ps1
 ```
 
-El cambio de política es solo para ese proceso. El script comprueba Blood 0.0.22, LLVM, MSVC/Windows SDK, 7-Zip 26.06 o posterior y WebView2; descarga SQLite y el SDK WebView2 fijados a versiones y hashes verificados, valida las firmas Microsoft de los DLL y compila el motor y el host. No usa Neutralino, npm ni WSL. La instalación de Build Tools podría requerir varios GB. Si alguna herramienta ya está instalada se reutiliza. Si hay detecciones, errores de firma o de integridad, detén el procedimiento.
+El cambio de política es solo para ese proceso. El script comprueba Blood 0.0.22, LLVM, MSVC/Windows SDK, 7-Zip 26.06 o posterior y WebView2; descarga SQLite y el SDK WebView2 fijados a versiones y hashes verificados, valida las firmas Microsoft de los DLL y compila el motor y el host. No requiere npm ni WSL. La instalación de Build Tools podría requerir varios GB. Si alguna herramienta ya está instalada se reutiliza. Si hay detecciones, errores de firma o de integridad, detén el procedimiento.
 
 Opciones:
 
@@ -52,7 +52,7 @@ Si el instalador detecta 7-Zip desactualizado, utiliza su versión oficial actua
 - desktop/Host.cs: adaptador mínimo WinForms/WebView2 para Windows; comunicación de operaciones permitidas y consola de contraseña independiente.
 - frontend/: HTML, CSS y JavaScript de interfaz y puente local.
 - databases/schema.sql: esquema declarativo de SQLite, sin datos de usuarios.
-- Setup.ps1: bootstrap reproducible de dependencias y compilación local.
+- Setup.ps1: instalación de dependencias y compilación del proyecto.
 - SECURITY.md y docs/QA.md: modelo de riesgos y protocolo de pruebas.
 
 El ejecutable y su UI compilada se generan en desktop-webview/. No se publican ejecutables, archivos cifrados o bases de datos de usuarios en el código fuente.
@@ -63,4 +63,4 @@ Lee SECURITY.md y docs/QA.md. Reporta fallos de seguridad privadamente al manten
 
 ## Licencias
 
-Consulta THIRD_PARTY_NOTICES.md. El mantenedor debe escoger y publicar la licencia del código propio antes de invitar a terceros a utilizarlo; este paquete no concede por sí solo una licencia open source. No redistribuye binarios de 7-Zip, Blood, SQLite ni del SDK WebView2.
+Consulta THIRD_PARTY_NOTICES.md. La licencia del código propio está pendiente de publicación. No redistribuye binarios de 7-Zip, Blood, SQLite ni del SDK WebView2.

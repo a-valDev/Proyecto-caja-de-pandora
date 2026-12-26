@@ -2,11 +2,11 @@
 
 ## Supported status
 
-Pre-release / experimental beta. No independent penetration test, no security certification and no production assurance.
+Pandora's Box is currently in experimental beta. Independent security testing has not yet been completed.
 
 ## Intended use
 
-Local protection of user-owned or authorized files. The application requires an explicit user action, does not run bulk encryption automatically in the background, does not remove original files as part of vault creation, does not demand payment and does not use network command-and-control. It does not provide ransomware, secure deletion, access control over plaintext folders, or anti-detection features. Do not abuse the tool or modify other people's data without permission.
+Pandora's Box protects user-owned or authorized files through encrypted local archives. Encryption requires an explicit user action and preserves original files. The application does not perform automatic background encryption, secure deletion, or access control over plaintext folders. Unauthorized use is prohibited.
 
 ## What is protected
 
@@ -30,6 +30,6 @@ Use the repository's private vulnerability reporting feature (GitHub Security Ad
 
 ## Dependency integrity
 
-Use official updated dependencies, verify pinned downloads and Microsoft DLL signatures. Never disable antivirus protection to install or run this project. If there is a detection, stop and investigate using the vendor's security reporting workflow; do not redistribute a flagged executable. Do not publish the previously blocked Neutralino package; it is not part of this source distribution.
+Use official updated dependencies, verify pinned downloads and Microsoft DLL signatures. Never disable antivirus protection to install or run this project. If there is a detection, stop and investigate using the vendor's security reporting workflow; do not redistribute a flagged executable. During development, Microsoft Defender blocked a Neutralino dependency. The desktop host was subsequently replaced with WebView2. Neutralino is not included in the current distribution.
 
 Before any binary release: verify all dependencies, run the full documented QA on a clean Windows system, scan the distribution, publish checksums and consider trusted code signing. A checksum alone is not evidence of absence of malicious code.

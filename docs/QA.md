@@ -2,7 +2,7 @@
 
 ## Known evidence
 
-Earlier working Windows installation reported Blood 0.0.22, 15/15 tests, no Blood lint findings, engine compilation, SQLite snapshot, hide/show, and correct password finalization of an encrypted vault. The later WebView2 desktop host and simplified interface were reported working by the original developer. The source consolidation in this repository is new: a complete fresh installation on a separate Windows machine has not yet been verified.
+Development tests on Windows 11 confirmed Blood 0.0.22, 15/15 tests, no Blood lint findings, engine compilation, SQLite snapshot, hide/show, and correct password finalization of an encrypted vault. The WebView2 desktop host and updated interface were tested on the development machine. A clean installation on a separate Windows machine remains pending.
 
 Development environment checks included compiling the engine on Linux, real 7z create/verify/extract with synthetic files, rejection of a bad password, pending-vault finalization, byte-for-byte restore, SQLite catalog activity, C# source compilation against .NET Framework 4.8 and the pinned WebView2 SDK reference assemblies, and browser UI smoke tests with simulated native transport. None amounts to a security audit or a validated Windows binary release.
 
