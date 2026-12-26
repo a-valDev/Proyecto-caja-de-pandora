@@ -1,0 +1,96 @@
+namespace pandora
+
+fn usage() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("Pandora's Box v0.2.0 | Windows 11\n\n")?
+    std.sys.Stdio.write_out("  doctor                 Check local 7-Zip provider\n")?
+    std.sys.Stdio.write_out("  hide <absolute path>   Set Windows hidden attribute\n")?
+    std.sys.Stdio.write_out("  show <absolute path>   Clear Windows hidden attribute\n")?
+    std.sys.Stdio.write_out("  create <absolute path> Create encrypted sibling .pbox directory\n")?
+    std.sys.Stdio.write_out("  finalize <vault.pbox> Verify a pending vault and finalize it (own vault only)\n")?
+    std.sys.Stdio.write_out("  verify <vault.pbox>    Test encrypted contents (password required)\n")?
+    std.sys.Stdio.write_out("  list <vault.pbox>      List contents (password required)\n")?
+    std.sys.Stdio.write_out("  extract <vault.pbox>   Restore into new sibling .restored directory\n\n")?
+    std.sys.Stdio.write_out("No passwords on command lines. No original files deleted. Hide is not encryption.\n")?
+}
+
+fn dispatch(args: Vec<str>) -> bool
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if args.len() == 0 {
+        usage()?
+        return true
+    }
+    let action = parse_action(args[0])
+    match action {
+        .Help => {
+            if args.len() != 1 { return false }
+            usage()?
+            return true
+        },
+        .Doctor => {
+            if args.len() != 1 { return false }
+            let program = provider_path()
+            if !check_provider(program)? {
+                std.sys.Stdio.eprintln("ERROR: install official 7-Zip and check PANDORA_7Z.")
+                return false
+            }
+            let result = std.sys.Process.run_status(command_for(program, ["i"]))?
+            if !exit_ok(result.status) { return false }
+            std.sys.Stdio.write_out("7-Zip executable available. Run the local interactive QA before trusting real files.\n")?
+            return true
+        },
+        .Invalid => {
+            usage()?
+            return false
+        },
+        _ => {},
+    }
+    if args.len() != 2 || !safe_path_text(args[1]) {
+        std.sys.Stdio.eprintln("ERROR: supply exactly one absolute local path, quoted if it contains spaces.")
+        return false
+    }
+    let path = args[1]
+    match action {
+        .Hide => set_hidden(path, true)?,
+        .Show => set_hidden(path, false)?,
+        .Create => {
+            let program = provider_path()
+            if !check_provider(program)? { return false }
+            create_vault(path, program)?
+        },
+        .Finalize => {
+            let program = provider_path()
+            if !check_provider(program)? { return false }
+            finalize_pending_vault(path, program)?
+        },
+        _ => {
+            let program = provider_path()
+            if !check_provider(program)? { return false }
+            open_vault(action, path, program)?
+        },
+    }
+}
+
+pub fn main() needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let args = std.os.args()
+    let ok = if args.len() == 1 && args[0] == "ui-console" {
+        desktop_console()?
+    } else if args.len() == 1 && args[0] == "ui-console-cleanup" {
+        desktop_console_cleanup()?
+    } else if args.len() == 1 && args[0] == "ui-rpc" {
+        desktop_rpc()?
+    } else {
+    if args.len() == 1 && args[0] == "ui" {
+        desktop_dispatch()?
+    } else {
+        if args.len() == 1 && args[0] == "ui-child" {
+            desktop_child()?
+        } else {
+            dispatch(args)?
+        }
+    }
+    }
+    if !ok {
+        std.sys.Stdio.eprintln("Pandora: operation unsuccessful.")
+        std.sys.Process.exit(1u8)
+    }
+}

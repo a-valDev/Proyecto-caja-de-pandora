@@ -1,0 +1,70 @@
+namespace pandora
+
+@derive(Copy, Eq)
+enum VaultState {
+    Locked,
+    Unlocked,
+    Processing,
+    Corrupted,
+}
+
+@derive(Copy, Eq)
+struct Statistics {
+    file_count: u64,
+    total_size: u64,
+}
+
+@derive(Copy)
+enum Action {
+    Help,
+    Doctor,
+    Hide,
+    Show,
+    Create,
+    Finalize,
+    Verify,
+    Extract,
+    List,
+    Invalid,
+}
+
+fn can_create_vault(file_count: u64) -> bool {
+    file_count > 0
+}
+
+fn is_valid_capacity(file_size: u64, max_size: u64) -> bool {
+    file_size <= max_size
+}
+
+priv fn can_access_vault(state: VaultState) -> bool {
+    match state {
+        .Unlocked => true,
+        .Locked => false,
+        .Processing => false,
+        .Corrupted => false,
+    }
+}
+
+fn parse_action(word: str) -> Action {
+    match word {
+        "help" => .Help,
+        "--help" => .Help,
+        "doctor" => .Doctor,
+        "hide" => .Hide,
+        "show" => .Show,
+        "create" => .Create,
+        "finalize" => .Finalize,
+        "verify" => .Verify,
+        "extract" => .Extract,
+        "list" => .List,
+        _ => .Invalid,
+    }
+}
+
+// UI-state model only; actual access is enforced by the encryption provider.
+test "state access only when unlocked" {
+    assert !can_access_vault(.Locked)
+    assert can_access_vault(.Unlocked)
+    assert !can_access_vault(.Processing)
+    assert !can_access_vault(.Corrupted)
+}

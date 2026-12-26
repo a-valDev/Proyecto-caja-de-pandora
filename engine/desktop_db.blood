@@ -1,0 +1,190 @@
+namespace pandora
+
+// This is a metadata database. Secret passwords and file contents are never persisted here.
+const DB_SCHEMA: str = r#"PRAGMA foreign_keys = ON;
+BEGIN IMMEDIATE;
+CREATE TABLE IF NOT EXISTS vaults (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(path) BETWEEN 1 AND 4096),
+  name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 255),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  last_verified_at TEXT,
+  last_restored_at TEXT
+);
+CREATE TABLE IF NOT EXISTS visibility_items (
+  id INTEGER PRIMARY KEY,
+  path TEXT NOT NULL COLLATE NOCASE UNIQUE CHECK(length(path) BETWEEN 1 AND 4096),
+  name TEXT NOT NULL CHECK(length(name) BETWEEN 1 AND 255),
+  hidden INTEGER NOT NULL CHECK(hidden IN (0,1)),
+  updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now'))
+);
+CREATE TABLE IF NOT EXISTS activity (
+  id TEXT PRIMARY KEY CHECK(length(id) BETWEEN 16 AND 64),
+  operation TEXT NOT NULL CHECK(operation IN ('create','verify','list','extract','hide','show','forget_vault','forget_visibility')),
+  target TEXT NOT NULL CHECK(length(target) BETWEEN 1 AND 4096),
+  state TEXT NOT NULL CHECK(state IN ('processing','success','failed','unknown')),
+  created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_activity_time ON activity(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_activity_state ON activity(state);
+PRAGMA user_version = 1;
+COMMIT;
+"#
+
+// SQL text literals: duplicate EVERY quote. No SQL from UI is accepted.
+fn sql_text(value: str) -> str {
+    let escaped = std.text.replace(value, "'", "''")
+    "'${escaped}'"
+}
+
+fn env_text(name: str) -> str needs { std.sys.Env } {
+    std.sys.Env.var(name) ?? ""
+}
+
+fn valid_request_id(value: str) -> bool {
+    let b: [u8] = value
+    if b.len() != 32 { return false }
+    for c in b {
+        if !((c >= 48u8 && c <= 57u8) || (c >= 97u8 && c <= 102u8)) { return false }
+    }
+    true
+}
+
+fn ui_action_valid(value: str) -> bool {
+    value == "create" || value == "verify" || value == "list" || value == "extract" ||
+    value == "hide" || value == "show" || value == "forget_vault" || value == "forget_visibility"
+}
+
+fn ui_interactive(value: str) -> bool {
+    value == "create" || value == "verify" || value == "list" || value == "extract"
+}
+
+fn sqlite_call(script: str) -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    fails { std.sys.IoError } {
+    let dir = env_text("PANDORA_DATA_DIR")
+    let provider = env_text("PANDORA_SQLITE")
+    if !safe_path_text(dir) || !safe_path_text(provider) || !check_provider(provider)? {
+        fail std.sys.IoError { kind: .Invalid, path: "SQLite provider / app data directory" }
+    }
+    std.sys.Fs.make_dir_all(dir)?
+    if !ordinary_chain(dir)? {
+        fail std.sys.IoError { kind: .Invalid, path: dir.clone() }
+    }
+    let db = "${dir}/pandora.sqlite3"
+    if std.sys.Fs.exists(db)? {
+        if !ordinary_chain(db)? || !(std.sys.Fs.lstat(db)?.kind is .File) {
+            fail std.sys.IoError { kind: .Invalid, path: db.clone() }
+        }
+    }
+    let null_path = if std.os.windows() { "NUL" } else { "/dev/null" }
+    let cmd = command_for(provider, ["-batch", "-bail", "-noheader", "-list", "-init", null_path, "-cmd", ".timeout 5000", db, script.clone()])
+    cmd.timeout_ns = 30000000000
+    let result = std.sys.Process.run_status(cmd)?
+    if !exit_ok(result.status) {
+        // Do not expose SQL or potentially private paths in an error.
+        fail std.sys.IoError { kind: .Invalid, path: "SQLite command failed" }
+    }
+    std.text.trim(result.stdout)
+}
+
+fn initialize_db() needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let version = sqlite_call("PRAGMA user_version;")?
+    if version == "0" {
+        let _ = sqlite_call(DB_SCHEMA)?
+    } else {
+        if version != "1" {
+            fail std.sys.IoError { kind: .Invalid, path: "Unsupported catalog version" }
+        }
+    }
+}
+
+fn snapshot() -> str needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    sqlite_call(r#"SELECT json_object(
+      'vaults', json((SELECT json_group_array(json_object('path',path,'name',name,'created_at',created_at,'verified_at',last_verified_at,'restored_at',last_restored_at)) FROM (SELECT * FROM vaults ORDER BY created_at DESC))),
+      'visibility', json((SELECT json_group_array(json_object('path',path,'name',name,'hidden',hidden,'updated_at',updated_at)) FROM (SELECT * FROM visibility_items ORDER BY updated_at DESC))),
+      'activity', json((SELECT json_group_array(json_object('id',id,'operation',operation,'target',target,'state',state,'created_at',created_at,'finished_at',finished_at)) FROM (SELECT * FROM activity ORDER BY created_at DESC LIMIT 200)))
+    );"#)?
+}
+
+fn insert_job(id: str, action: str, target: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let i = sql_text(id)
+    let a = sql_text(action)
+    let t = sql_text(target)
+    let _ = sqlite_call("INSERT INTO activity(id,operation,target,state) VALUES($i,$a,$t,'processing');")?
+}
+
+fn job_is_processing(id: str, action: str, target: str) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let i = sql_text(id)
+    let a = sql_text(action)
+    let t = sql_text(target)
+    sqlite_call("SELECT count(*) FROM activity WHERE id=$i AND operation=$a AND target=$t AND state='processing';")? == "1"
+}
+
+fn name_from_path(path: str) -> str {
+    match std.path.OsPath.from_str(path).file_name() {
+        .Some(b) => std.path.OsPath.from_bytes(b).to_str() ?? "Elemento",
+        .None => "Elemento",
+    }
+}
+
+fn successful_catalog_sql(action: str, target: str) -> str {
+    let actual = if action == "create" { vault_path(target) } else { target.clone() }
+    let p = sql_text(actual)
+    let n = sql_text(name_from_path(actual))
+    if action == "create" || action == "verify" {
+        return "INSERT INTO vaults(path,name,last_verified_at) SELECT $p,$n,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE changes()=1 ON CONFLICT(path) DO UPDATE SET last_verified_at=excluded.last_verified_at;"
+    }
+    if action == "extract" {
+        return "INSERT INTO vaults(path,name,last_restored_at) SELECT $p,$n,strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE changes()=1 ON CONFLICT(path) DO UPDATE SET last_restored_at=excluded.last_restored_at;"
+    }
+    if action == "hide" || action == "show" {
+        let h = if action == "hide" { "1" } else { "0" }
+        return "INSERT INTO visibility_items(path,name,hidden) SELECT $p,$n,$h WHERE changes()=1 ON CONFLICT(path) DO UPDATE SET hidden=excluded.hidden,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now');"
+    }
+    if action == "forget_vault" { return "DELETE FROM vaults WHERE path=$p AND changes()=1;" }
+    if action == "forget_visibility" { return "DELETE FROM visibility_items WHERE path=$p AND changes()=1;" }
+    ""
+}
+
+fn finalize_job(id: str, action: str, target: str, ok: bool)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    // Only the successful job writes catalog data, together with its final status.
+    let i = sql_text(id)
+    let a = sql_text(action)
+    let t = sql_text(target)
+    let update = if ok { successful_catalog_sql(action, target) } else { "" }
+    let state = if ok { "'success'" } else { "'failed'" }
+    let _ = sqlite_call("BEGIN IMMEDIATE; UPDATE activity SET state=$state,finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=$i AND operation=$a AND target=$t AND state='processing'; $update COMMIT;")?
+}
+
+fn mark_unknown(id: str) needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let i = sql_text(id)
+    let _ = sqlite_call("UPDATE activity SET state='unknown',finished_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id=$i AND state='processing';")?
+}
+
+fn job_success(id: str) -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let i = sql_text(id)
+    sqlite_call("SELECT state FROM activity WHERE id=$i;")? == "success"
+}
+
+test "SQL quote escapes apostrophes" {
+    assert sql_text("O'Brien's box") == "'O''Brien''s box'"
+    assert sql_text("a'); DROP TABLE vaults;--") == "'a''); DROP TABLE vaults;--'"
+}
+
+test "UI request id allows only fixed lowercase hex" {
+    assert valid_request_id("0123456789abcdef0123456789abcdef")
+    assert !valid_request_id("0123456789abcdef0123456789abcdeG")
+    assert !valid_request_id("short")
+}
+
+test "UI operations never allow arbitrary shell commands" {
+    assert ui_action_valid("create")
+    assert ui_action_valid("forget_vault")
+    assert !ui_action_valid("cmd.exe")
+    assert !ui_action_valid("delete")
+    assert ui_interactive("verify")
+    assert !ui_interactive("hide")
+}

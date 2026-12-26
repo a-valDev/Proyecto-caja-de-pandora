@@ -1,0 +1,135 @@
+namespace pandora
+
+// Runs in the new console (or current TTY in the Linux development QA).
+// No password flows through the webview, environment, database or captured output.
+fn desktop_child() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let action = env_text("PANDORA_UI_ACTION")
+    let target = env_text("PANDORA_UI_TARGET")
+    let id = env_text("PANDORA_UI_ID")
+    if !ui_interactive(action) || !safe_path_text(target) || !valid_request_id(id) { return false }
+    if !job_is_processing(id, action, target)? { return false }
+    std.sys.Stdio.write_out("Pandora's Box | secure console\nEnter your passphrase only in the 7-Zip prompt.\n")?
+    let ok = dispatch([action.clone(), target.clone()]) ?? false
+    finalize_job(id, action, target, ok)?
+    if std.os.windows() && std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.write_out("Press Enter to close this console.\n")?
+        let buffer = std.bytes.Bytes.with_capacity(1024)
+        let _ = std.sys.Stdio.read_in(mut buffer) ?? 0
+    }
+    ok
+}
+
+fn desktop_dispatch() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    initialize_db()?
+    let action = env_text("PANDORA_UI_ACTION")
+    if action == "snapshot" {
+        let output = snapshot()?
+        std.sys.Stdio.write_out("$output\n")?
+        return true
+    }
+    if action == "doctor" { return dispatch(["doctor"])? }
+    let target = env_text("PANDORA_UI_TARGET")
+    let id = env_text("PANDORA_UI_ID")
+    if !ui_action_valid(action) || !safe_path_text(target) || target.len() > 4000 || !valid_request_id(id) { return false }
+    insert_job(id, action, target)?
+    if ui_interactive(action) {
+        if std.os.windows() {
+            let system_root = env_text("SystemRoot")
+            let program = "${system_root}/System32/cmd.exe"
+            if !safe_path_text(program) || !check_provider(program)? {
+                mark_unknown(id)?
+                return false
+            }
+            // Literal command only. User-supplied data travels via inherited environment,
+            // never interpolated into cmd.exe or into 7-Zip's password arguments.
+            // Neutralino sets cwd to the trusted application installation root.
+            let cmd = std.sys.Command.win_shell(program, r#"start "" /wait ".\engine\bin\pandora.exe" ui-child"#)
+            let _ = std.sys.Process.run_status(cmd) ?? {
+                mark_unknown(id)?
+                return false
+            }
+        } else {
+            // Used only for native development QA; no Linux desktop distribution.
+            let _ = desktop_child()?
+        }
+        // A closed console or interrupted child must not be reported as success.
+        mark_unknown(id)?
+        return job_success(id)?
+    }
+    let ok = if action == "forget_vault" || action == "forget_visibility" {
+        true
+    } else {
+        dispatch([action.clone(), target.clone()]) ?? false
+    }
+    finalize_job(id, action, target, ok)?
+    ok
+}
+
+// Neutralino uses stdin for the four-line request, leaving the native system
+// environment intact. Only this trusted executable is launched by the webview.
+fn desktop_rpc() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let raw = std.sys.Stdio.read_all_bytes(32768)?
+    let request = raw.to_str() ?? ""
+    let parts = std.text.split(request, "\n")
+    if parts.len() != 4 { return false }
+    let action = parts[0]
+    let target = parts[1]
+    let id = parts[2]
+    let dir = parts[3]
+    if !(ui_action_valid(action) || action == "snapshot" || action == "doctor") || !valid_request_id(id) || !safe_path_text(dir) { return false }
+    if ui_action_valid(action) && (!safe_path_text(target) || target.len() > 4000) { return false }
+    let exe = std.sys.Process.self_path()?
+    let parent = match std.path.OsPath.from_str(exe).parent() {
+        .Some(b) => std.path.OsPath.from_bytes(b).to_str() ?? "",
+        .None => "",
+    }
+    if parent == "" { return false }
+    let sqlite = "${parent}/sqlite3.exe"
+    if !check_provider(sqlite)? { return false }
+    let vars: Vec<str> = []
+    for pair in std.sys.Env.vars() {
+        let k = pair.0
+        let normalized = std.text.lower(k)
+        if k != "" && !std.text.contains(k, "=") && normalized != "pandora_ui_action" && normalized != "pandora_ui_target" &&
+            normalized != "pandora_ui_id" && normalized != "pandora_data_dir" && normalized != "pandora_sqlite" {
+            vars.push("$k=${pair.1}")
+        }
+    }
+    vars.push("PANDORA_UI_ACTION=$action")
+    vars.push("PANDORA_UI_TARGET=$target")
+    vars.push("PANDORA_UI_ID=$id")
+    vars.push("PANDORA_DATA_DIR=$dir")
+    vars.push("PANDORA_SQLITE=$sqlite")
+    let cmd = command_for(exe, ["ui"])
+    cmd.env = .Some(vars)
+    let result = std.sys.Process.run_status(cmd)?
+    if action == "snapshot" && exit_ok(result.status) {
+        std.sys.Stdio.write_out(result.stdout)?
+    }
+    exit_ok(result.status)
+}
+
+// Entrypoint for the WebView2 host: a real, dedicated Windows console,
+// with fixed action and target carried in the child environment.
+fn desktop_console() -> bool needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) { return false }
+    let action = env_text("PANDORA_UI_ACTION")
+    let target = env_text("PANDORA_UI_TARGET")
+    let id = env_text("PANDORA_UI_ID")
+    if !ui_interactive(action) || !safe_path_text(target) || target.len() > 4000 || !valid_request_id(id) { return false }
+    initialize_db()?
+    insert_job(id, action, target)?
+    desktop_child()?
+}
+
+// The host calls this after the console exits. Only a still-processing job
+// with the same request ID is marked unknown; finished jobs are untouched.
+fn desktop_console_cleanup() -> bool needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { std.sys.IoError } {
+    let action = env_text("PANDORA_UI_ACTION")
+    let target = env_text("PANDORA_UI_TARGET")
+    let id = env_text("PANDORA_UI_ID")
+    if !ui_interactive(action) || !safe_path_text(target) || target.len() > 4000 || !valid_request_id(id) { return false }
+    initialize_db()?
+    if job_is_processing(id, action, target)? { mark_unknown(id)? }
+    true
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "pandora.box"
+    version: "0.2.0"
+    entry: "pandora.main"
+    caps: [.Stdio, .Fs, .Env, .Process]
+}

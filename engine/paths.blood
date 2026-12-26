@@ -1,0 +1,106 @@
+namespace pandora
+
+// Reject shell/device/wildcard syntax; require an explicit existing local path.
+fn safe_path_text(path: str) -> bool {
+    let b: [u8] = path
+    if b.len() == 0 { return false }
+    if !std.path.OsPath.from_str(path).is_absolute() { return false }
+    if std.path.OsPath.from_str(path).file_name() is .None { return false }
+    // Trailing separators would make the sibling suffix ambiguous.
+    let last = b[b.len() - 1]
+    if last == 47u8 || last == 92u8 { return false }
+    let i: u64 = 0
+    for c in b {
+        if c < 32u8 || c == 127u8 || c == 42u8 || c == 63u8 || c == 34u8 || c == 60u8 || c == 62u8 || c == 124u8 {
+            return false
+        }
+        // Reject alternate data streams and additional drive delimiters.
+        if c == 58u8 && i != 1 { return false }
+        i += 1
+    }
+    if std.text.starts_with(path, "\\\\") || std.text.starts_with(path, "//") { return false }
+    if std.text.contains(path, "/../") || std.text.contains(path, "\\..\\") ||
+        std.text.contains(path, "/./") || std.text.contains(path, "\\.\\") ||
+        std.text.contains(path, "/..\\") || std.text.contains(path, "\\../") ||
+        std.text.contains(path, "/.\\") || std.text.contains(path, "\\./") {
+        return false
+    }
+    true
+}
+
+fn is_vault_path(path: str) -> bool {
+    safe_path_text(path) && std.text.ends_with(path, ".pbox")
+}
+
+fn vault_path(source: str) -> str {
+    "${source}.pbox"
+}
+
+fn restore_path(vault: str) -> str {
+    "${vault}.restored"
+}
+
+fn archive_path(vault: str) -> str {
+    "${vault}/payload.7z"
+}
+
+fn marker_path(vault: str) -> str {
+    "${vault}/format.txt"
+}
+
+// Walk parents without following reparse points that Blood reports as links.
+fn ordinary_chain(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let current = path.clone()
+    loop {
+        let info = std.sys.Fs.lstat(current)?
+        if !(info.kind is .File || info.kind is .Dir) { return false }
+        let os_path = std.path.OsPath.from_str(current)
+        match os_path.parent() {
+            .Some(bytes) => {
+                let parent = std.path.OsPath.from_bytes(bytes).to_str() ?? ""
+                if parent == "" || parent == current { return false }
+                current = parent
+            },
+            .None => return true,
+        }
+    }
+}
+
+fn regular_target(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !safe_path_text(path) { return false }
+    ordinary_chain(path)?
+}
+
+// Do not follow links in the selected tree; reject special filesystem entries.
+// This is a preflight, not a defence against concurrent filesystem modification.
+fn scan_tree(path: str, depth: u64) -> Statistics needs { std.sys.Fs } fails { std.sys.IoError } {
+    if depth > 128 {
+        fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+    }
+    let info = std.sys.Fs.lstat(path)?
+    match info.kind {
+        .File => Statistics { file_count: 1, total_size: info.len },
+        .Dir => {
+            let files: u64 = 0
+            let size: u64 = 0
+            let listing = std.sys.Fs.list_lossless(path)?
+            if listing.invalid.len() != 0 {
+                fail std.sys.IoError { kind: .Invalid, path: path.clone() }
+            }
+            for entry in listing.entries {
+                let child = "${path}/${entry.name}"
+                if !safe_path_text(child) {
+                    fail std.sys.IoError { kind: .Invalid, path: child.clone() }
+                }
+                let stats = scan_tree(child, depth + 1)?
+                if !is_valid_capacity(stats.file_count, 18446744073709551615u64 - files) || !is_valid_capacity(stats.total_size, 18446744073709551615u64 - size) {
+                    fail std.sys.IoError { kind: .Invalid, path: child.clone() }
+                }
+                files += stats.file_count
+                size += stats.total_size
+            }
+            Statistics { file_count: files, total_size: size }
+        },
+        _ => fail std.sys.IoError { kind: .Invalid, path: path.clone() },
+    }
+}

@@ -1,0 +1,85 @@
+namespace pandora
+
+// Direct process invocation, no shell and no password arguments.
+fn provider_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("PANDORA_7Z") {
+        .Some(path) => path,
+        .None => {
+            match std.sys.Env.var("ProgramFiles") {
+                .Some(root) => "${root}/7-Zip/7z.exe",
+                .None => "C:/Program Files/7-Zip/7z.exe",
+            }
+        },
+    }
+}
+
+fn system_attrib_path() -> str needs { std.sys.Env } {
+    match std.sys.Env.var("SystemRoot") {
+        .Some(root) => "${root}/System32/attrib.exe",
+        .None => "C:/Windows/System32/attrib.exe",
+    }
+}
+
+fn exit_ok(status: std.sys.Exit) -> bool {
+    match status {
+        .Code { code } => code == 0u8,
+        _ => false,
+    }
+}
+
+fn command_for(program: str, args: Vec<str>) -> std.sys.Command {
+    let cmd = std.sys.command(program)
+    cmd.args = args.clone()
+    cmd
+}
+
+fn interactive_run(program: str, args: Vec<str>) -> bool
+    needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.sys.Stdio.is_tty(0) {
+        std.sys.Stdio.eprintln("ERROR: interactive console required; no redirected passwords.")
+        return false
+    }
+    let cmd = command_for(program, args)
+    let child = std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+    })?
+    let status = child.wait()?
+    exit_ok(status)
+}
+
+fn create_args(archive: str, source: str) -> Vec<str> {
+    ["a", "-t7z", "-mhe=on", "-p", "-spd", "-mx=5", "--", archive.clone(), source.clone()]
+}
+
+fn test_args(archive: str) -> Vec<str> {
+    ["t", "-t7z", "-spd", "--", archive.clone()]
+}
+
+fn list_args(archive: str) -> Vec<str> {
+    ["l", "-t7z", "-spd", "--", archive.clone()]
+}
+
+fn extract_args(archive: str, destination: str) -> Vec<str> {
+    ["x", "-t7z", "-spd", "-aos", "-o${destination}", "--", archive.clone()]
+}
+
+// For reading, omit -p to let 7-Zip prompt. In this noninteractive probe only,
+// -p specifies an explicit empty password. Process.run_status also uses null stdin.
+// An empty password
+// or plaintext header must NOT open. Require 7-Zip's explicit wrong-password
+// error, not just an arbitrary nonzero code.
+fn rejects_empty_password(program: str, archive: str) -> bool
+    needs { std.sys.Process } fails { std.sys.IoError } {
+    let cmd = command_for(program, ["l", "-t7z", "-p", "-spd", "--", archive.clone()])
+    cmd.timeout_ns = 30000000000
+    let output = std.sys.Process.run_status(cmd)?
+    let wrong = std.text.contains(output.stderr, "Wrong password?") || std.text.contains(output.stdout, "Wrong password?")
+    match output.status {
+        .Code { code } => code == 2u8 && wrong,
+        _ => false,
+    }
+}

@@ -1,0 +1,134 @@
+namespace pandora
+
+const VAULT_FORMAT: str = "PANDORA-BOX/1\n"
+
+fn check_provider(program: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !safe_path_text(program) { return false }
+    let stat = std.sys.Fs.lstat(program)?
+    stat.kind is .File
+}
+
+fn valid_vault(vault: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !is_vault_path(vault) { return false }
+    if !ordinary_chain(vault)? || !(std.sys.Fs.lstat(vault)?.kind is .Dir) { return false }
+    let archive = archive_path(vault)
+    let marker = marker_path(vault)
+    if !(std.sys.Fs.lstat(archive)?.kind is .File) { return false }
+    let info = std.sys.Fs.lstat(marker)?
+    if !(info.kind is .File) || info.len != VAULT_FORMAT.len() { return false }
+    let text = std.sys.Fs.read(marker)?
+    let expected: [u8] = VAULT_FORMAT
+    let actual: [u8] = text
+    if actual.len() != expected.len() { return false }
+    for i in 0..actual.len() {
+        if actual[i] != expected[i] { return false }
+    }
+    true
+}
+
+fn create_vault(source: str, program: str) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !regular_target(source)? || is_vault_path(source) {
+        std.sys.Stdio.eprintln("ERROR: choose an ordinary file or folder, not an existing vault.")
+        return false
+    }
+    let data = scan_tree(source, 0)?
+    if !can_create_vault(data.file_count) {
+        std.sys.Stdio.eprintln("ERROR: empty folder; add at least one file.")
+        return false
+    }
+    std.sys.Stdio.write_out("Selected: ${data.file_count} file(s), ${data.total_size} byte(s).\n")?
+    let vault = vault_path(source)
+    if std.sys.Fs.exists(vault)? {
+        std.sys.Stdio.eprintln("ERROR: destination already exists; no overwrite.")
+        return false
+    }
+    if !std.sys.Stdio.is_tty(0) { return false }
+    // Reserve a new directory before calling 7-Zip; never write into an existing directory.
+    std.sys.Fs.create_dir_mode(vault, 448u32)?
+    let archive = archive_path(vault)
+    std.sys.Stdio.write_out("Use a strong, non-empty passphrase. Original files will remain untouched.\n")?
+    if !interactive_run(program, create_args(archive, source))? {
+        std.sys.Stdio.eprintln("ERROR: creation failed; incomplete directory remains without a valid marker.")
+        return false
+    }
+    std.sys.Stdio.write_out("Re-enter the same password to verify all archive contents.\n")?
+    // Run the interactive verification BEFORE the no-input encryption probe.
+    // On Windows a subprocess asking for a password with redirected IO may
+    // interfere with the next console prompt.
+    if !finalize_pending_vault(vault, program)? {
+        std.sys.Stdio.eprintln("ERROR: vault not finalized. For an archive you created, retry with: pandora finalize <vault.pbox>.")
+        return false
+    }
+    true
+}
+
+fn finalize_pending_vault(vault: str, program: str) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    // Recovery is only for an explicit, existing local .pbox with its own payload.
+    // Never overwrite an existing format marker.
+    if !is_vault_path(vault) || !ordinary_chain(vault)? || !(std.sys.Fs.lstat(vault)?.kind is .Dir) { return false }
+    let marker = marker_path(vault)
+    if std.sys.Fs.exists(marker)? {
+        std.sys.Stdio.eprintln("ERROR: format marker already exists. Use verify instead.")
+        return false
+    }
+    let archive = archive_path(vault)
+    if !ordinary_chain(archive)? || !(std.sys.Fs.lstat(archive)?.kind is .File) { return false }
+    if !interactive_run(program, test_args(archive))? {
+        std.sys.Stdio.eprintln("ERROR: verification failed. Originals are untouched; vault not finalized.")
+        return false
+    }
+    if !rejects_empty_password(program, archive)? {
+        std.sys.Stdio.eprintln("ERROR: header encryption/empty-password check failed. Vault not finalized; remaining files not deleted.")
+        return false
+    }
+    // Check again after the interactive operation. This is a local preflight,
+    // not protection from concurrent malicious filesystem modification.
+    if std.sys.Fs.exists(marker)? { return false }
+    std.sys.write_text(marker, VAULT_FORMAT)?
+    std.sys.Stdio.write_out("Vault created and verified. Original plaintext is STILL present.\n")?
+    std.sys.Stdio.write_out("${vault}\n")?
+    true
+}
+
+fn open_vault(action: Action, vault: str, program: str) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !valid_vault(vault)? {
+        std.sys.Stdio.eprintln("ERROR: vault is not a finalized Pandora Box v1 directory.")
+        return false
+    }
+    let archive = archive_path(vault)
+    if action is .Verify {
+        if !interactive_run(program, test_args(archive))? { return false }
+        if !rejects_empty_password(program, archive)? {
+            std.sys.Stdio.eprintln("ERROR: encrypted-header / empty-password check failed.")
+            return false
+        }
+        return true
+    }
+    if !rejects_empty_password(program, archive)? {
+        std.sys.Stdio.eprintln("ERROR: encrypted-header / empty-password check failed.")
+        return false
+    }
+    match action {
+        .List => interactive_run(program, list_args(archive))?,
+        .Extract => {
+            let destination = restore_path(vault)
+            if std.sys.Fs.exists(destination)? {
+                std.sys.Stdio.eprintln("ERROR: restore destination exists; nothing overwritten.")
+                return false
+            }
+            if !std.sys.Stdio.is_tty(0) { return false }
+            std.sys.Fs.create_dir_mode(destination, 448u32)?
+            std.sys.Stdio.write_out("WARNING: restored files are plaintext; protect your destination.\n")?
+            if !interactive_run(program, extract_args(archive, destination))? {
+                std.sys.Stdio.eprintln("ERROR: restore failed; destination may contain partial plaintext. Review it manually.")
+                return false
+            }
+            std.sys.Stdio.write_out("${destination}\n")?
+            true
+        },
+        _ => false,
+    }
+}

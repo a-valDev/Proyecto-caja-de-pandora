@@ -1,0 +1,109 @@
+namespace pandora
+
+test "vault creation rejects empty sources" {
+    assert !can_create_vault(0)
+    assert can_create_vault(1)
+    assert can_create_vault(100)
+}
+
+test "capacity accepts equality and rejects overflow of limit" {
+    assert is_valid_capacity(0, 0)
+    assert is_valid_capacity(50, 100)
+    assert is_valid_capacity(100, 100)
+    assert !is_valid_capacity(101, 100)
+}
+
+test "parse all supported commands" {
+    assert parse_action("doctor") is .Doctor
+    assert parse_action("hide") is .Hide
+    assert parse_action("show") is .Show
+    assert parse_action("create") is .Create
+    assert parse_action("finalize") is .Finalize
+    assert parse_action("verify") is .Verify
+    assert parse_action("list") is .List
+    assert parse_action("extract") is .Extract
+    assert parse_action("--help") is .Help
+    assert parse_action("delete") is .Invalid
+}
+
+test "reject relative paths and empty path" {
+    assert !safe_path_text("")
+    assert !safe_path_text("folder")
+    assert !safe_path_text("../folder")
+    assert !safe_path_text("-switch")
+}
+
+test "reject traversal, wildcard, device and trailing separators" {
+    if std.os.windows() {
+        assert !safe_path_text("C:/test/*")
+        assert !safe_path_text("C:/test/../secret")
+        assert !safe_path_text("C:/test/file.txt:stream")
+        assert !safe_path_text("C:/test/")
+        assert !safe_path_text("C:/")
+        assert !safe_path_text("//server/share/file")
+    } else {
+        assert !safe_path_text("/test/*")
+        assert !safe_path_text("/test/../secret")
+        assert !safe_path_text("/test/file.txt:stream")
+        assert !safe_path_text("/test/")
+        assert !safe_path_text("/")
+    }
+}
+
+test "accept absolute local path with spaces and apostrophe" {
+    if std.os.windows() {
+        assert safe_path_text("C:/Users/Test/Pandora's Box")
+        assert is_vault_path("C:/Users/Test/Pandora's Box.pbox")
+        assert !is_vault_path("C:/Users/Test/Pandora")
+    } else {
+        assert safe_path_text("/home/test/Pandora's Box")
+        assert is_vault_path("/home/test/Pandora's Box.pbox")
+        assert !is_vault_path("/home/test/Pandora")
+    }
+}
+
+test "sibling names preserve source path" {
+    assert vault_path("private folder") == "private folder.pbox"
+    assert restore_path("private folder.pbox") == "private folder.pbox.restored"
+    assert archive_path("example.pbox") == "example.pbox/payload.7z"
+    assert marker_path("example.pbox") == "example.pbox/format.txt"
+}
+
+test "provider creation uses encrypted headers and no password argument" {
+    let args = create_args("folder.pbox/payload.7z", "private folder")
+    assert args.len() == 9
+    assert args[0] == "a"
+    assert args[1] == "-t7z"
+    assert args[2] == "-mhe=on"
+    assert args[3] == "-p"
+    assert args[4] == "-spd"
+    assert args[6] == "--"
+    assert args[7] == "folder.pbox/payload.7z"
+    assert args[8] == "private folder"
+}
+
+test "provider verification does not pass a secret" {
+    let args = test_args("vault.pbox/payload.7z")
+    assert args[0] == "t"
+    assert args[2] == "-spd"
+    assert args[3] == "--"
+    assert args[4] == "vault.pbox/payload.7z"
+}
+
+test "provider extract is non-overwriting and retains directory structure" {
+    let args = extract_args("archive", "restore directory")
+    assert args[0] == "x"
+    assert args[2] == "-spd"
+    assert args[3] == "-aos"
+    assert args[4] == "-orestore directory"
+    assert args[5] == "--"
+    assert args[6] == "archive"
+}
+
+test "provider only accepts exit code zero" {
+    assert exit_ok(.Code { code: 0u8 })
+    assert !exit_ok(.Code { code: 1u8 })
+    assert !exit_ok(.Code { code: 2u8 })
+    assert !exit_ok(.Signal { number: 9u8 })
+    assert !exit_ok(.Unknown)
+}

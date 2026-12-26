@@ -1,0 +1,48 @@
+namespace pandora
+
+fn set_hidden(path: str, hide: bool) -> bool
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    if !std.os.windows() {
+        std.sys.Stdio.eprintln("ERROR: hide/show require native Windows.")
+        return false
+    }
+    if !regular_target(path)? {
+        std.sys.Stdio.eprintln("ERROR: select an existing ordinary file or directory.")
+        return false
+    }
+    let program = system_attrib_path()
+    if !safe_path_text(program) { return false }
+    let flag = if hide { "+h" } else { "-h" }
+    // /l changes the link itself rather than following it if a link appears.
+    let cmd = command_for(program, [flag.clone(), path.clone(), "/l"])
+    let result = std.sys.Process.run_status(cmd)?
+    if !exit_ok(result.status) {
+        std.sys.Stdio.eprintln(result.stderr)
+        std.sys.Stdio.eprintln(result.stdout)
+        return false
+    }
+    // attrib can report errors without a reliable nonzero exit; verify the directory listing.
+    let os_path = std.path.OsPath.from_str(path)
+    let parent = match os_path.parent() {
+        .Some(b) => std.path.OsPath.from_bytes(b).to_str() ?? "",
+        .None => "",
+    }
+    let name = match os_path.file_name() {
+        .Some(b) => std.path.OsPath.from_bytes(b).to_str() ?? "",
+        .None => "",
+    }
+    if parent == "" || name == "" { return false }
+    let entries = std.sys.Fs.list(parent)?
+    for entry in entries {
+        if entry.name == name {
+            if entry.hidden != hide {
+                std.sys.Stdio.eprintln("ERROR: hidden attribute did not change.")
+                return false
+            }
+            std.sys.Stdio.write_out("Hidden attribute verified. This is not encryption.\n")?
+            return true
+        }
+    }
+    std.sys.Stdio.eprintln("ERROR: attribute verification could not find the exact file name; use its exact spelling.")
+    false
+}
